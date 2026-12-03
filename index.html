@@ -79,6 +79,255 @@ const QS=[
 {q:'🤷‍♂️ 🫘',a:['اللي ميعرفش يقول عدس','كل فولة وليها كيّال','الفول بالزيت أحسن','قلبي على ولدي انفطر'],c:0,x:2},
 {q:'⭐ 🥄 👄 🥇',a:['مولود وفي بُقه معلقة دهب','اللي ياكل لوحده يزور','الدهب عند الصايغ','خد الأصيلة ولو على الحصيرة'],c:0,x:2}
 ];
+const PCFG={config:{iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'},{urls:'turn:openrelay.metered.ca:80',username:'openrelayproject',credential:'openrelayproject'},{urls:'turn:openrelay.metered.ca:443',username:'openrelayproject',credential:'openrelayproject'},{urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'}]}};
+const LIMIT=20;
+const $=s=>document.querySelector(s);
+const app=$('#app');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const joinId=new URLSearchParams(location.search).get('join');
+joinId?player(joinId):host();
+
+/* ================= HOST ================= */
+function host(){
+ const id='ib-'+Math.random().toString(36).slice(2,8);
+ const peer=new Peer(id,PCFG);
+ const P={}; // pid -> {name,score,conn,ans,t,gain,streak}
+ let qi=-1,phase='lobby',qStart=0,timerI=null;
+ const url=location.origin+location.pathname+'?join='+id;
+ const send=(c,m)=>{try{c.open&&c.send(m)}catch(e){}};
+ const all=m=>Object.values(P).forEach(p=>send(p.conn,m));
+ const ranked=()=>Object.values(P).sort((a,b)=>b.score-a.score);
+ const rankOf=p=>ranked().indexOf(p)+1;
+
+ peer.on('open',lobby);
+ peer.on('error',e=>{app.innerHTML=`<div class="card center"><h1>⚠️ مشكلة في الاتصال</h1><p class="mut">${esc(e.type||e)}</p><button onclick="location.reload()">جرّب تاني</button></div>`});
+ peer.on('connection',conn=>{
+  conn.on('data',m=>{
+   if(m.t==='join'){
+    const name=String(m.name||'').trim().slice(0,20)||'لاعب';
+    let p=P[m.pid];
+    if(!p)p=P[m.pid]={name,score:0,streak:0};
+    p.conn=conn;p.name=name;
+    syncOne(m.pid);
+    if(phase==='lobby')lobby();
+   }
+   if(m.t==='ans'&&phase==='q'){
+    const p=P[m.pid];if(!p||p.ans!=null)return;
+    p.ans=m.a;p.t=(Date.now()-qStart)/1000;
+    send(p.conn,{t:'locked',a:m.a});
+    const n=Object.values(P).filter(x=>x.ans!=null).length;
+    const el=$('#cnt');if(el)el.textContent=n;
+    if(n>=Object.keys(P).length)reveal();
+   }
+  });
+ });
+ function syncOne(pid){
+  const p=P[pid];
+  if(phase==='lobby')send(p.conn,{t:'wait',name:p.name});
+  else if(phase==='q'&&p.ans==null)send(p.conn,{t:'q',i:qi,n:QS.length,q:QS[qi].q,a:QS[qi].a,x:QS[qi].x||1,left:LIMIT-Math.floor((Date.now()-qStart)/1000)});
+  else send(p.conn,{t:'wait',name:p.name,score:p.score,rank:rankOf(p)});
+ }
+ window.H={start:()=>next(),next,board,reveal,final};
+ function lobby(){
+  const ps=Object.values(P);
+  app.innerHTML=`<div class="card"><div class="lobby">
+   <div class="center"><div id="qr"></div><p style="font-size:18px">📱 اعمل سكان بالموبايل</p>
+   <button style="font-size:14px;padding:8px 14px" onclick="navigator.clipboard.writeText('${url}');this.textContent='✅ اتنسخ'">🔗 انسخ لينك الدخول</button></div>
+   <div><h1>🧊 كسر الجليد</h1><p class="mut">${QS.length} سؤال · 4 جولات · كل سؤال ${LIMIT} ثانية</p>
+   <h2>👥 اللاعبين (${ps.length})</h2><div class="chips">${ps.map(p=>`<span class="chip">${esc(p.name)}</span>`).join('')||'<span class="mut">مستنيين الناس تدخل...</span>'}</div>
+   <div style="margin-top:24px"><button ${ps.length?'':'disabled'} onclick="H.start()">🚀 ابدأ اللعبة</button></div></div></div></div>`;
+  new QRCode($('#qr'),{text:url,width:260,height:260});
+ }
+ function next(){
+  qi++;if(qi>=QS.length)return final();
+  const Q=QS[qi];
+  if(Q.r&&phase!=='intro'){phase='intro';all({t:'intro',r:Q.r});qi--;
+   app.innerHTML=`<div class="card center" style="padding:60px"><div class="big">🎬</div><h1 style="font-size:46px">${esc(Q.r)}</h1><br><button onclick="H.next()">يلا ▶️</button></div>`;return}
+  phase='q';qStart=Date.now();
+  Object.values(P).forEach(p=>{p.ans=null;p.t=null;p.gain=0});
+  all({t:'q',i:qi,n:QS.length,q:Q.q,a:Q.a,x:Q.x||1,left:LIMIT});
+  let left=LIMIT;
+  app.innerHTML=`<div class="top"><span class="pill">سؤال ${qi+1} / ${QS.length} ${Q.x?'<span class="badge">×2 نقط</span>':''}</span>
+   <div class="timer" id="tm">${left}</div><span class="pill">✋ جاوبوا: <b id="cnt">0</b> / ${Object.keys(P).length}</span></div>
+   <div class="q">${esc(Q.q)}</div>
+   <div class="ans">${Q.a.map((a,i)=>`<div class="c${i}"><span class="sym">${SYM[i]}</span>${esc(a)}</div>`).join('')}</div>
+   <div class="center" style="margin-top:16px"><button style="font-size:14px" onclick="H.reveal()">⏭️ اكشف الإجابة دلوقتي</button></div>`;
+  clearInterval(timerI);
+  timerI=setInterval(()=>{left--;const t=$('#tm');if(t)t.textContent=left;if(left<=0)reveal()},1000);
+ }
+ function reveal(){
+  if(phase!=='q')return;phase='rev';clearInterval(timerI);
+  const Q=QS[qi],mult=Q.x||1,cnt=[0,0,0,0];
+  Object.values(P).forEach(p=>{
+   if(p.ans!=null)cnt[p.ans]++;
+   if(p.ans===Q.c){p.streak++;p.gain=Math.round(1000*(1-0.5*Math.min(p.t,LIMIT)/LIMIT))*mult+(p.streak>=3?100*mult:0)}
+   else{p.streak=0;p.gain=0}
+   p.score+=p.gain;
+  });
+  Object.values(P).forEach(p=>send(p.conn,{t:'res',ok:p.ans===Q.c,gain:p.gain,score:p.score,rank:rankOf(p),streak:p.streak,correct:Q.a[Q.c],answered:p.ans!=null}));
+  const mx=Math.max(1,...cnt);
+  app.innerHTML=`<div class="top"><span class="pill">سؤال ${qi+1} / ${QS.length}</span></div><div class="q">${esc(Q.q)}</div>
+   <div class="bars">${cnt.map((c,i)=>`<div class="b c${i} ${i===Q.c?'':'dim'}" style="height:${20+c/mx*170}px">${c}${i===Q.c?' ✅':''}</div>`).join('')}</div>
+   <div class="ans">${Q.a.map((a,i)=>`<div class="c${i} ${i===Q.c?'':'dim'}"><span class="sym">${SYM[i]}</span>${esc(a)} ${i===Q.c?'✅':''}</div>`).join('')}</div>
+   <div class="center" style="margin-top:18px"><button onclick="H.board()">🏆 لوحة الترتيب</button></div>`;
+ }
+ function board(){
+  phase='board';
+  const r=ranked(),med=['🥇','🥈','🥉'];
+  app.innerHTML=`<div class="card"><h1 class="center">🏆 لوحة الترتيب</h1><p class="center mut">بعد سؤال ${qi+1} من ${QS.length}</p>
+   ${r.slice(0,10).map((p,i)=>`<div class="lb"><span class="r">${med[i]||i+1}</span><span class="n">${esc(p.name)} ${p.streak>=3?'🔥'+p.streak:''}</span>${p.gain?`<span class="g">+${p.gain}</span>`:''}<span class="p">${p.score}</span></div>`).join('')}
+   <div class="center" style="margin-top:18px"><button onclick="H.next()">${qi+1>=QS.length?'🏁 النتيجة النهائية':'السؤال الجاي ➡️'}</button></div></div>`;
+ }
+ function final(){
+  phase='end';
+  const r=ranked();
+  r.forEach(p=>send(p.conn,{t:'end',rank:rankOf(p),score:p.score}));
+  const pod=[[r[1],'#c0c0c0',150,'🥈'],[r[0],'#ffd700',210,'🥇'],[r[2],'#cd7f32',110,'🥉']];
+  app.innerHTML=`<div class="card center"><h1 style="font-size:44px">👑 الأبطال</h1>
+   <div class="podium">${pod.map(([p,c,h,m])=>p?`<div style="background:${c};color:#222;height:${h+60}px"><div style="font-size:40px">${m}</div>${esc(p.name)}<br><small>${p.score}</small></div>`:'').join('')}</div>
+   ${r.slice(3).map((p,i)=>`<div class="lb"><span class="r">${i+4}</span><span class="n">${esc(p.name)}</span><span class="p">${p.score}</span></div>`).join('')}</div>`;
+  confetti();
+ }
+}
+
+/* ================= PLAYER ================= */
+function player(hid){
+ let pid=null;try{pid=sessionStorage.getItem('pid')}catch(e){}
+ if(!pid){pid=Math.random().toString(36).slice(2,10);try{sessionStorage.setItem('pid',pid)}catch(e){}}
+ let name='';try{name=sessionStorage.getItem('nm')||''}catch(e){}
+ let conn=null,tI=null;
+ const peer=new Peer(PCFG);
+ const show=h=>{app.innerHTML=`<div class="card ph center">${h}</div>`};
+ show(`<h1>🧊 كسر الجليد</h1><p class="mut">بنوصّلك باللعبة...</p>`);
+ peer.on('open',()=>{name?connect():askName()});
+ peer.on('error',e=>show(`<h1>⚠️</h1><p>مش قادرين نوصل للعبة. اتأكد إن المضيف فاتح الشاشة، وجرّب تاني.</p><button onclick="location.reload()">جرّب تاني</button>`));
+ function askName(){
+  show(`<h1>🧊 كسر الجليد</h1><p class="mut">اكتب اسمك أو أي لقب</p><input id="nm" maxlength="20" placeholder="اسمك"><br><br><button onclick="P.go()">دخول ✅</button>`);
+  $('#nm').focus();$('#nm').onkeydown=e=>{if(e.key==='Enter')P.go()};
+ }
+ window.P={go(){name=$('#nm').value.trim();if(!name)return;try{sessionStorage.setItem('nm',name)}catch(e){};connect()},
+  ans(i){if(!conn)return;conn.send({t:'ans',pid,a:i});clearInterval(tI);show(`<div class="big">⏳</div><h2>تمام! استنى النتيجة...</h2>`)}};
+ function connect(){
+  show(`<p class="mut">جاري الدخول...</p>`);
+  let opened=false;
+  conn=peer.connect(hid,{reliable:true});
+  conn.on('open',()=>{opened=true;conn.send({t:'join',pid,name})});
+  setTimeout(()=>{if(!opened){try{conn.close()}catch(e){};show(`<p>الاتصال بطيء... بنحاول تاني 🔄</p><p class="mut">لو فضلت كده: جرّب واي فاي بدل بيانات الموبايل، أو افتح اللينك من Chrome</p>`);setTimeout(connect,1500)}},9000);
+  conn.on('data',on);
+  conn.on('close',()=>opened&&show(`<h2>انقطع الاتصال 😕</h2><button onclick="location.reload()">ادخل تاني</button>`));
+ }
+ function on(m){
+  if(m.t==='wait')show(`<div class="big">🎉</div><h2>أهلا ${esc(name)}!</h2><p class="mut">${m.score!=null?`نقطك: <b>${m.score}</b> · مركزك: <b>#${m.rank}</b>`:'انت جوه! بص على الشاشة واستنى البداية'}</p>`);
+  if(m.t==='intro')show(`<div class="big">🎬</div><h2>${esc(m.r)}</h2><p class="mut">جهّز نفسك!</p>`);
+  if(m.t==='q'){
+   let left=m.left;
+   show(`<div class="top"><span class="pill">${m.i+1}/${m.n} ${m.x>1?'×2':''}</span><span class="pill" id="pt">${left}</span></div>
+    <p style="font-weight:700;font-size:18px">${esc(m.q)}</p>
+    <div class="pbtn">${m.a.map((a,i)=>`<button class="c${i}" onclick="P.ans(${i})"><span class="sym">${SYM[i]}</span>${esc(a)}</button>`).join('')}</div>`);
+   clearInterval(tI);tI=setInterval(()=>{left--;const e=$('#pt');if(e)e.textContent=Math.max(0,left);if(left<=0)clearInterval(tI)},1000);
+  }
+  if(m.t==='locked'){}
+  if(m.t==='res'){clearInterval(tI);
+   document.body.style.background=m.ok?'#26890c':'#e21b3c';setTimeout(()=>document.body.style.background='',2500);
+   show(`<div class="big">${m.ok?'✅':(m.answered?'❌':'⌛')}</div><h1>${m.ok?'صح!':(m.answered?'غلط':'الوقت خلص')}</h1>
+    ${m.ok?`<h2 style="color:var(--ok)">+${m.gain}</h2>`:`<p>الإجابة الصح: <b>${esc(m.correct)}</b></p>`}
+    ${m.streak>=3?`<p>🔥 سلسلة ${m.streak} إجابات صح!</p>`:''}
+    <p class="mut">نقطك: <b>${m.score}</b> · مركزك: <b>#${m.rank}</b></p>`);}
+  if(m.t==='end'){show(`<div class="big">${['🥇','🥈','🥉'][m.rank-1]||'🎊'}</div><h1>خلصت اللعبة!</h1><h2>مركزك #${m.rank}</h2><p class="mut">${m.score} نقطة</p>`);confetti()}
+ }
+}
+
+function confetti(){
+ for(let i=0;i<120;i++){const d=document.createElement('div');
+  d.style.cssText=`position:fixed;top:-10px;left:${Math.random()*100}vw;width:10px;height:14px;background:hsl(${Math.random()*360},90%,60%);z-index:9;transition:transform ${2+Math.random()*2}s linear,opacity 4s;border-radius:2px`;
+  document.body.appendChild(d);
+  requestAnimationFrame(()=>{d.style.transform=`translate(${(Math.random()-.5)*200}px,110vh) rotate(${Math.random()*720}deg)`});
+  setTimeout(()=>d.remove(),4500)}
+}
+</script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>🧊 كسر الجليد - مسابقة لايف</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;900&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+:root{--bg:#1a0f3d;--card:#2a1b63;--tx:#fff;--mut:#b9b0e0;--a0:#e21b3c;--a1:#1368ce;--a2:#d89e00;--a3:#26890c;--ok:#4ade80}
+*{box-sizing:border-box}
+body{margin:0;font-family:Cairo,system-ui,sans-serif;background:radial-gradient(circle at 30% 0,#46178f,var(--bg) 70%);color:var(--tx);min-height:100vh}
+.wrap{max-width:1100px;margin:auto;padding:20px}
+.card{background:var(--card);border-radius:22px;padding:24px;box-shadow:0 10px 40px #0007}
+h1{margin:0;font-size:34px}
+.mut{color:var(--mut)}
+.center{text-align:center}
+button{font-family:inherit;font-weight:900;border:0;border-radius:14px;padding:14px 24px;font-size:18px;cursor:pointer;background:#fff;color:#46178f;transition:.15s}
+button:hover{transform:translateY(-2px)}
+button:disabled{opacity:.4;transform:none}
+input{font-family:inherit;font-size:20px;padding:14px;border-radius:14px;border:0;width:100%;text-align:center;font-weight:700}
+.lobby{display:grid;grid-template-columns:300px 1fr;gap:24px;align-items:start}
+@media(max-width:800px){.lobby{grid-template-columns:1fr}}
+#qr{background:#fff;padding:14px;border-radius:16px;display:inline-block}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.chip{background:#ffffff22;padding:8px 16px;border-radius:99px;font-weight:700;animation:pop .4s}
+@keyframes pop{0%{transform:scale(.5);opacity:0}100%{transform:scale(1);opacity:1}}
+.q{font-size:32px;font-weight:900;text-align:center;background:#fff;color:#222;border-radius:18px;padding:22px;margin:10px 0 18px}
+.ans{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.ans div,.ans button{border-radius:14px;padding:22px 16px;font-size:22px;font-weight:900;color:#fff;display:flex;align-items:center;gap:12px;min-height:80px}
+.c0{background:var(--a0)!important}.c1{background:var(--a1)!important}.c2{background:var(--a2)!important}.c3{background:var(--a3)!important}
+.sym{font-size:28px}
+.dim{opacity:.3}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.timer{width:80px;height:80px;border-radius:50%;background:#fff;color:#46178f;font-size:34px;font-weight:900;display:flex;align-items:center;justify-content:center}
+.pill{background:#ffffff22;padding:6px 14px;border-radius:99px;font-weight:700}
+.bars{display:flex;gap:16px;justify-content:center;align-items:flex-end;height:200px;margin:20px 0}
+.bars .b{width:90px;border-radius:10px 10px 0 0;display:flex;align-items:flex-start;justify-content:center;font-weight:900;font-size:22px;padding-top:6px;transition:height .8s}
+.lb{display:flex;align-items:center;gap:14px;background:#ffffff14;border-radius:14px;padding:12px 18px;margin:8px 0;font-size:22px;font-weight:700;animation:pop .4s}
+.lb .r{width:40px;text-align:center;font-size:26px}.lb .n{flex:1}.lb .p{color:var(--ok);font-weight:900}
+.lb .g{color:var(--a2);font-size:16px}
+.podium{display:flex;justify-content:center;align-items:flex-end;gap:14px;margin:30px 0}
+.podium div{width:180px;border-radius:14px 14px 0 0;text-align:center;padding:14px;font-weight:900;font-size:20px}
+.ph{background:var(--card);max-width:480px;margin:auto}
+.pbtn{height:42vh;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pbtn button{color:#fff;font-size:20px;padding:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.big{font-size:70px}
+.badge{display:inline-block;background:var(--a2);color:#000;padding:4px 14px;border-radius:99px;font-weight:900}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><div class="card center"><h1>⏳ جاري التحميل...</h1></div></div>
+<script>
+const SYM=['▲','◆','●','■'];
+const QS=[
+{r:'جولة 1: سخّن دماغك 🧠',q:'أطول نهر في العالم؟',a:['النيل','الأمازون','المسيسيبي','الدانوب'],c:0},
+{q:'أنهي كوكب بيتسمى "الكوكب الأحمر"؟',a:['الزهرة','المريخ','المشتري','زحل'],c:1},
+{q:'أنهي حيوان مبينامش واقف؟ 😏',a:['الحصان','الفيل','الزرافة','القطة'],c:3},
+{q:'أنهي دولة شكلها زي الجزمة على الخريطة؟',a:['إسبانيا','اليونان','إيطاليا','البرتغال'],c:2},
+{q:'أسرع حيوان بري في العالم؟',a:['الأسد','الفهد','الغزال','الحصان'],c:1},
+{q:'العسل لو اتخزن صح يفضل صالح لحد إمتى؟',a:['سنة','10 سنين','100 سنة','ممكن آلاف السنين'],c:3},
+{r:'جولة 2: توقّع 🔮',q:'توقّع: الإنسان بيرمش كام مرة في اليوم تقريبًا؟',a:['1,000','5,000','15,000','50,000'],c:2},
+{q:'توقّع: قلب الإنسان بيدق كام مرة في اليوم؟',a:['10 آلاف','50 ألف','100 ألف','مليون'],c:2},
+{q:'توقّع: الزرافة بتنام كام ساعة في اليوم؟',a:['أقل من ساعتين','6 ساعات','10 ساعات','14 ساعة'],c:0},
+{q:'توقّع: الكلب بيشم أقوى من الإنسان بكام مرة؟',a:['10 مرات','100 مرة','آلاف المرات أو أكتر','زي الإنسان'],c:2},
+{q:'توقّع: الشمس أكبر من الأرض في الحجم بكام مرة؟',a:['100','10,000','مليون','مليار'],c:2},
+{q:'توقّع: الأخطبوط عنده كام قلب؟',a:['1','2','3','4'],c:2},
+{q:'⭐ توقّع: بناء الهرم الأكبر خد كام سنة تقريبًا؟',a:['5','20','100','500'],c:1,x:2},
+{r:'جولة 3: فوازير 🤔',q:'حاجة كل ما تاخد منها تكبر؟',a:['البحر','الحفرة','الوقت','الفلوس'],c:1},
+{q:'إيه اللي ليه سنان ومبيعضش؟',a:['المشط','القلم','الكتاب','الكرسي'],c:0},
+{q:'إيه اللي بيتكسر لما تقول اسمه؟',a:['الإزاز','القلم','السكوت','الطبق'],c:2},
+{q:'إيه اللي ليه رقبة ومالوش راس؟',a:['الكرسي','الإزازة','الشنطة','الباب'],c:1},
+{q:'إيه اللي بيمشي من غير رجلين؟',a:['الساعة','الكرسي','الترابيزة','الحيطة'],c:0},
+{r:'جولة 4: خمّن المثل من الإيموجي 😂 (نقط مضاعفة)',q:'🐒 👁️ 👩 ➡️ 🦌',a:['القرد في عين أمه غزال','اللي يبص لفوق يتعب','عين الحسود فيها عود','القرد لو مات القرداتي يشتغل إيه'],c:0,x:2},
+{q:'🚪 🌬️ 🔒 😌',a:['الباب يفوّت جمل','الباب اللي يجيلك منه الريح سدّه واستريح','اقفل بابك وحب جارك','ريح بيتك من الدوشة'],c:1,x:2},
+{q:'🐦 ✋ 🆚 🔟 🐦 🌳',a:['الطيور على أشكالها تقع','عصفور في الإيد ولا عشرة على الشجرة','اللي ملوش كبير يشتريله كبير','يا بخت من بات مغلوب'],c:1,x:2},
+{q:'🏠 🪟 🚫 🧱',a:['اللي بيته من إزاز ميحدفش الناس بالطوب','البيت بيت أبونا والغرب يطردونا','ابني بيتك قبل جارك','الطوبة في المعطوبة'],c:0,x:2},
+{q:'🤷‍♂️ 🫘',a:['اللي ميعرفش يقول عدس','كل فولة وليها كيّال','الفول بالزيت أحسن','قلبي على ولدي انفطر'],c:0,x:2},
+{q:'⭐ 🥄 👄 🥇',a:['مولود وفي بُقه معلقة دهب','اللي ياكل لوحده يزور','الدهب عند الصايغ','خد الأصيلة ولو على الحصيرة'],c:0,x:2}
+];
 const LIMIT=20;
 const $=s=>document.querySelector(s);
 const app=$('#app');
